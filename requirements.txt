@@ -1,0 +1,6 @@
+# mcp-gsc by Amin Foroutan (MIT), published on PyPI as mcp-search-console.
+# Pinned: server_remote.py relies on names inside this exact version.
+mcp-search-console==0.4.2
+# mcp must stay below 2: mcp-gsc uses the 1.x FastMCP API.
+mcp==1.30.0
+dnspython==2.8.0

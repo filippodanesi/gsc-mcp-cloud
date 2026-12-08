@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""
+Search Console MCP server - remote (HTTP) entry point for Railway or any container host.
+
+Runs the tools of mcp-gsc (https://github.com/AminForou/mcp-gsc, by Amin Foroutan,
+MIT License), installed unmodified from PyPI as `mcp-search-console`, and adds:
+    - streamable HTTP under a secret path: https://<host>/<MCP_SECRET>/mcp
+    - Google OAuth credentials taken from environment variables, no browser login
+    - read-only operation: the tools that change Search Console are not exposed
+    - technical checks: redirects, robots.txt, TLS certificate, DNS, PageSpeed
+    - GET /health for deploy health checks
+
+Environment variables:
+    MCP_SECRET          required, random string of at least 24 URL-safe characters
+    GSC_CLIENT_ID       required, OAuth client ID
+    GSC_CLIENT_SECRET   required, OAuth client secret
+    GSC_REFRESH_TOKEN   required, refresh token of the Google account to read from
+    PAGESPEED_API_KEY   optional, raises the PageSpeed quota
+    PORT                set automatically by Railway (default 8000)
+"""
+
+import json
+import os
+import re
+import sys
+import tempfile
+
+READONLY_SCOPE = "https://www.googleapis.com/auth/webmasters.readonly"
+
+
+def _require(name: str) -> str:
+    value = os.environ.get(name, "").strip()
+    if not value:
+        raise SystemExit(f"{name} must be set.")
+    return value
+
+
+SECRET = os.environ.get("MCP_SECRET", "").strip()
+if len(SECRET) < 24 or not re.fullmatch(r"[A-Za-z0-9_-]+", SECRET):
+    raise SystemExit(
+        "MCP_SECRET must be set to a random string of at least 24 characters "
+        "(letters, digits, '-' and '_' only)."
+    )
+PORT = int(os.environ.get("PORT", "8000"))
+
+# mcp-gsc reads its Google credentials from a token file. Build that file from
+# the environment, in a private folder, before the module is imported. It is
+# marked as expired so the first request exchanges the refresh token.
+CONFIG_DIR = tempfile.mkdtemp(prefix="gsc-")
+os.chmod(CONFIG_DIR, 0o700)
+_token_path = os.path.join(CONFIG_DIR, "token.json")
+_fd = os.open(_token_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+with os.fdopen(_fd, "w") as _token_file:
+    json.dump({
+        "token": "expired",
+        "refresh_token": _require("GSC_REFRESH_TOKEN"),
+        "client_id": _require("GSC_CLIENT_ID"),
+        "client_secret": _require("GSC_CLIENT_SECRET"),
+        "token_uri": "https://oauth2.googleapis.com/token",
+        "scopes": [READONLY_SCOPE],
+        "expiry": "2000-01-01T00:00:00Z",
+    }, _token_file)
+
+os.environ["GSC_CONFIG_DIR"] = CONFIG_DIR
+os.environ["GSC_ALLOW_DESTRUCTIVE"] = "false"
+os.environ.pop("GSC_SKIP_OAUTH", None)
+
+import gsc_server  # noqa: E402  (mcp-gsc; must come after the token file exists)
+from starlette.requests import Request  # noqa: E402
+from starlette.responses import PlainTextResponse  # noqa: E402
+
+import tech_checks  # noqa: E402
+
+mcp = gsc_server.mcp
+
+# Not exposed here: tools that change Search Console, and tools that only make
+# sense on a computer with a browser.
+REMOVED_TOOLS = (
+    "add_site", "delete_site", "submit_sitemap", "delete_sitemap", "manage_sitemaps",
+    "reauthenticate", "get_capabilities",
+)
+for _name in REMOVED_TOOLS:
+    try:
+        mcp.remove_tool(_name)
+    except Exception:
+        print(f"Notice: tool {_name} not found in mcp-gsc; nothing to remove.", flush=True)
+
+mcp.settings.host = "0.0.0.0"
+mcp.settings.port = PORT
+mcp.settings.streamable_http_path = f"/{SECRET}/mcp"
+mcp.settings.stateless_http = True
+mcp.settings.json_response = True
+# WARNING keeps the access log, and so the secret path, out of the logs.
+mcp.settings.log_level = "WARNING"
+# The Host allowlist is for local use; here the secret path is the access control.
+mcp.settings.transport_security.enable_dns_rebinding_protection = False
+
+
+@mcp.custom_route("/health", methods=["GET"])
+async def health(request: Request) -> PlainTextResponse:
+    return PlainTextResponse("ok")
+
+
+@mcp.tool()
+async def server_status() -> str:
+    """
+    Check that this server can reach Search Console, and list what it offers.
+    Call this first if another tool reports an authentication problem.
+    """
+    try:
+        service = gsc_server.get_gsc_service()
+        sites = await gsc_server._execute(service.sites().list())
+        auth = f"ok, {len(sites.get('siteEntry', []))} properties visible"
+    except Exception as exc:
+        auth = (f"failed: {type(exc).__name__}: {exc}. Check GSC_CLIENT_ID, "
+                "GSC_CLIENT_SECRET and GSC_REFRESH_TOKEN on the host.")
+    tools = sorted(tool.name for tool in await mcp.list_tools())
+    return json.dumps({"google_auth": auth, "access": "read-only", "tools": tools}, indent=2)
+
+
+@mcp.tool()
+async def check_redirects(url: str) -> str:
+    """
+    Follow a URL hop by hop and report the redirect chain: every status code,
+    loops, temporary redirects, long chains and whether the final URL is https.
+    Not Search Console data; the request is made from this server.
+
+    Args:
+        url: The URL to start from, e.g. "http://example.com/old-page"
+    """
+    return await tech_checks.run(tech_checks.check_redirects, url)
+
+
+@mcp.tool()
+async def check_robots(url: str, user_agent: str = "Googlebot") -> str:
+    """
+    Fetch the site's robots.txt and say whether the given URL may be crawled by
+    the given user agent. Also lists the sitemaps declared in robots.txt.
+
+    Args:
+        url: The page to test, e.g. "https://example.com/category/page"
+        user_agent: Crawler name to test (default "Googlebot")
+    """
+    return await tech_checks.run(tech_checks.check_robots, url, user_agent)
+
+
+@mcp.tool()
+async def check_tls(host_or_url: str) -> str:
+    """
+    Validate the TLS certificate of a host on port 443: validity, issuer,
+    expiry date, days left and the names it covers.
+
+    Args:
+        host_or_url: A hostname or URL, e.g. "example.com"
+    """
+    return await tech_checks.run(tech_checks.check_tls, host_or_url)
+
+
+@mcp.tool()
+async def check_dns(host_or_url: str) -> str:
+    """
+    List the public DNS records of a hostname: A, AAAA, CNAME, MX, NS, TXT, CAA,
+    and any google-site-verification TXT records.
+
+    Args:
+        host_or_url: A hostname or URL, e.g. "example.com"
+    """
+    return await tech_checks.run(tech_checks.check_dns, host_or_url)
+
+
+@mcp.tool()
+async def page_speed(url: str, strategy: str = "mobile") -> str:
+    """
+    Run PageSpeed Insights on a URL: performance score, lab metrics (LCP, CLS,
+    TBT, FCP, Speed Index) and Core Web Vitals field data for the URL and its
+    origin when Google has it. Can take up to a minute.
+
+    Args:
+        url: The page to test
+        strategy: "mobile" (default) or "desktop"
+    """
+    return await tech_checks.run(tech_checks.page_speed, url, strategy)
+
+
+if __name__ == "__main__":
+    print(f"Search Console MCP remote server listening on 0.0.0.0:{PORT}", flush=True)
+    sys.stdout.flush()
+    mcp.run(transport="streamable-http")
