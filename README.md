@@ -17,6 +17,7 @@ To run Search Console tools locally in Claude Desktop, use the original project.
 |---|---|
 | `server_remote.py` | Streamable HTTP entry point. Loads mcp-gsc, feeds it Google credentials from environment variables, hides the tools that write, and registers the extra tools. |
 | `tech_checks.py` | Technical checks that are not Search Console data: redirects, robots.txt, TLS certificate, DNS, PageSpeed. |
+| `memory.py` | Notes and the index watch, the two features that keep data between requests (SQLite). |
 | `get_refresh_token.py` | One-time helper, run on your own computer, to obtain the Google refresh token. |
 | `Dockerfile`, `requirements.txt` | Container image (Python 3.12, non-root user) and pinned versions. |
 
@@ -29,7 +30,7 @@ To run Search Console tools locally in Claude Desktop, use the original project.
 | Google sign-in | Browser login, token saved to a file | Refresh token passed as an environment variable |
 | Access control | None needed (local process) | Secret path in the URL |
 | Writing to Search Console | Off by default, can be enabled | Not available: the write tools are not exposed and the token is read-only |
-| Extra tools | None | `server_status` and five technical checks |
+| Extra tools | None | `server_status`, five technical checks, notes and an index watch with history |
 
 ## Tools
 
@@ -52,7 +53,11 @@ Added by this repository:
 - `check_dns(host_or_url)`: A, AAAA, CNAME, MX, NS, TXT and CAA records.
 - `page_speed(url, strategy="mobile")`: PageSpeed Insights score, lab metrics and Core Web Vitals field data.
 
-The technical checks connect only to public addresses on ports 80 and 443.
+- `add_note(site_url, date, text)`, `list_notes(site_url, start_date, end_date)`, `delete_note(note_id)`: notes tied to a property and a day, such as a migration or a campaign.
+- `index_watch_run(site_url, sitemap_url, max_urls=100)`: reads the property's sitemaps, inspects a batch of URLs, saves the result and reports what changed since each URL was last checked. Each run takes the URLs checked longest ago, so repeated runs rotate through the sitemap. Google allows 2,000 inspections a day per property.
+- `index_watch_report(site_url)`: the saved state by coverage reason, the URLs not indexed, the recorded changes and the list of runs.
+
+The technical checks and the sitemap reader connect only to public addresses on ports 80 and 443.
 
 ## Endpoints
 
@@ -68,6 +73,7 @@ The technical checks connect only to public addresses on ports 80 and 443.
 | `GSC_CLIENT_SECRET` | yes | OAuth client secret. |
 | `GSC_REFRESH_TOKEN` | yes | Refresh token of the Google account whose properties the server reads. |
 | `PAGESPEED_API_KEY` | no | Google API key for PageSpeed Insights. Without it the shared quota is small. |
+| `DATA_DIR` | no | Folder for notes and index watch data. Default `/data`. |
 | `PORT` | no | Port to listen on. Railway sets it automatically. Default `8000`. |
 
 The server refuses to start if a required variable is missing.
@@ -93,7 +99,8 @@ The token is requested with the `webmasters.readonly` scope only.
 1. Create a service from this repository. Railway detects the `Dockerfile`.
 2. Add `MCP_SECRET` and the three `GSC_` variables, then deploy.
 3. Generate a public domain for the service.
-4. Optional: set the healthcheck path to `/health`.
+4. For notes and the index watch, attach a volume mounted at `/data` and set `RAILWAY_RUN_UID=0`, because Railway mounts volumes as root. Without a volume those tools answer with a clear error and everything else works.
+5. Optional: set the healthcheck path to `/health`.
 
 ## Add to Claude
 
@@ -105,6 +112,7 @@ In Claude, open **Customize > Connectors**, add a custom connector with the URL 
 - To rotate it, change `MCP_SECRET`, redeploy, and add the connector again with the new URL.
 - The refresh token gives read-only access to Search Console. To revoke it, remove the app's access in your Google account, or delete the OAuth client.
 - Inside the container the credentials are written to a private temporary file, because mcp-gsc reads them from a file. It is gone when the container stops.
+- Notes and index watch results (URLs and their index state) are stored in a SQLite file on the volume. Search Console performance data is never stored.
 - The server's own log does not record request paths. Your hosting provider's HTTP logs may.
 
 ## Tested with

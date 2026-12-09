@@ -10,7 +10,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install -r requirements.txt
 
-COPY server_remote.py tech_checks.py ./
+COPY server_remote.py tech_checks.py memory.py ./
 
 # Run as an unprivileged user.
 RUN useradd --create-home --uid 10001 app

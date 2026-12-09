@@ -8,6 +8,7 @@ MIT License), installed unmodified from PyPI as `mcp-search-console`, and adds:
     - Google OAuth credentials taken from environment variables, no browser login
     - read-only operation: the tools that change Search Console are not exposed
     - technical checks: redirects, robots.txt, TLS certificate, DNS, PageSpeed
+    - notes and an index watch with history, stored in SQLite under DATA_DIR
     - GET /health for deploy health checks
 
 Environment variables:
@@ -16,9 +17,11 @@ Environment variables:
     GSC_CLIENT_SECRET   required, OAuth client secret
     GSC_REFRESH_TOKEN   required, refresh token of the Google account to read from
     PAGESPEED_API_KEY   optional, raises the PageSpeed quota
+    DATA_DIR            optional, folder for notes and index watch data (default /data)
     PORT                set automatically by Railway (default 8000)
 """
 
+import asyncio
 import json
 import os
 import re
@@ -69,6 +72,7 @@ import gsc_server  # noqa: E402  (mcp-gsc; must come after the token file exists
 from starlette.requests import Request  # noqa: E402
 from starlette.responses import PlainTextResponse  # noqa: E402
 
+import memory  # noqa: E402
 import tech_checks  # noqa: E402
 
 mcp = gsc_server.mcp
@@ -115,7 +119,80 @@ async def server_status() -> str:
         auth = (f"failed: {type(exc).__name__}: {exc}. Check GSC_CLIENT_ID, "
                 "GSC_CLIENT_SECRET and GSC_REFRESH_TOKEN on the host.")
     tools = sorted(tool.name for tool in await mcp.list_tools())
-    return json.dumps({"google_auth": auth, "access": "read-only", "tools": tools}, indent=2)
+    return json.dumps({"google_auth": auth, "access": "read-only",
+                       "storage": await asyncio.to_thread(memory.storage_status),
+                       "tools": tools}, indent=2)
+
+
+@mcp.tool()
+async def add_note(site_url: str, date: str, text: str) -> str:
+    """
+    Save a note about a property on a date, e.g. a migration, a release, a
+    campaign or a tracking problem. Notes are kept on this server, not in
+    Search Console. Read them with list_notes before analysing a period.
+
+    Args:
+        site_url: The property the note is about, as in list_properties
+        date: The day the note refers to, YYYY-MM-DD
+        text: What happened
+    """
+    return await asyncio.to_thread(memory.add_note, site_url, date, text)
+
+
+@mcp.tool()
+async def list_notes(site_url: str = "", start_date: str = "", end_date: str = "") -> str:
+    """
+    List saved notes, oldest first. Call this before explaining a change in
+    traffic, so known events (migrations, releases, campaigns) are considered.
+
+    Args:
+        site_url: Only notes for this property (default: all properties)
+        start_date: Only notes on or after this day, YYYY-MM-DD
+        end_date: Only notes on or before this day, YYYY-MM-DD
+    """
+    return await asyncio.to_thread(memory.list_notes, site_url, start_date, end_date)
+
+
+@mcp.tool()
+async def delete_note(note_id: int) -> str:
+    """
+    Delete one saved note. This cannot be undone; confirm with the user first.
+
+    Args:
+        note_id: The id shown by list_notes
+    """
+    return await asyncio.to_thread(memory.delete_note, note_id)
+
+
+@mcp.tool()
+async def index_watch_run(site_url: str, sitemap_url: str = "", max_urls: int = 100) -> str:
+    """
+    Index watch: read the property's sitemaps, inspect a batch of their URLs
+    with Google's URL Inspection API, save the result and report what changed
+    since each URL was last checked. Each run takes the URLs checked longest
+    ago, so repeated runs rotate through the whole sitemap. Can take a minute.
+    Google allows 2,000 inspections a day per property.
+
+    Args:
+        site_url: Exact property from list_properties
+        sitemap_url: One sitemap or sitemap index to use (default: the sitemaps
+                     Search Console lists for the property)
+        max_urls: URLs to inspect in this run (default 100, at most 300)
+    """
+    return await memory.index_watch_run(gsc_server, site_url, sitemap_url, max_urls)
+
+
+@mcp.tool()
+async def index_watch_report(site_url: str) -> str:
+    """
+    Index watch report from saved data, without calling Google: latest state
+    of the checked URLs by coverage reason, the URLs not indexed, the changes
+    recorded between runs and the list of runs.
+
+    Args:
+        site_url: Exact property from list_properties
+    """
+    return await asyncio.to_thread(memory.index_watch_report, site_url)
 
 
 @mcp.tool()
