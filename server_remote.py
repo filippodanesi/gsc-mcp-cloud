@@ -70,7 +70,8 @@ os.environ.pop("GSC_SKIP_OAUTH", None)
 
 import gsc_server  # noqa: E402  (mcp-gsc; must come after the token file exists)
 from starlette.requests import Request  # noqa: E402
-from starlette.responses import PlainTextResponse  # noqa: E402
+from mcp import types as mcp_types  # noqa: E402
+from starlette.responses import PlainTextResponse, Response  # noqa: E402
 
 import memory  # noqa: E402
 import tech_checks  # noqa: E402
@@ -103,6 +104,35 @@ mcp.settings.transport_security.enable_dns_rebinding_protection = False
 @mcp.custom_route("/health", methods=["GET"])
 async def health(request: Request) -> PlainTextResponse:
     return PlainTextResponse("ok")
+
+
+# Icon for clients that show one: served as the site favicon and declared in
+# the MCP server info. Both are public; neither reveals the secret path.
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_ICON_FILES = {
+    "/favicon.ico": ("favicon.ico", "image/x-icon"),
+    "/favicon.png": ("icon.png", "image/png"),
+    "/icon.png": ("icon.png", "image/png"),
+}
+
+
+async def _icon(request: Request) -> Response:
+    filename, media_type = _ICON_FILES[request.url.path]
+    try:
+        with open(os.path.join(_HERE, filename), "rb") as handle:
+            return Response(handle.read(), media_type=media_type,
+                            headers={"Cache-Control": "public, max-age=86400"})
+    except OSError:
+        return Response(status_code=404)
+
+
+for _path in _ICON_FILES:
+    mcp.custom_route(_path, methods=["GET"])(_icon)
+
+_public_domain = os.environ.get("RAILWAY_PUBLIC_DOMAIN", "").strip()
+if _public_domain:
+    mcp._mcp_server.icons = [mcp_types.Icon(
+        src=f"https://{_public_domain}/icon.png", mimeType="image/png", sizes=["128x128"])]
 
 
 @mcp.tool()
