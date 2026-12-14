@@ -73,6 +73,7 @@ from starlette.requests import Request  # noqa: E402
 from mcp import types as mcp_types  # noqa: E402
 from starlette.responses import PlainTextResponse, Response  # noqa: E402
 
+import data_api  # noqa: E402
 import memory  # noqa: E402
 import tech_checks  # noqa: E402
 
@@ -99,6 +100,10 @@ mcp.settings.json_response = True
 mcp.settings.log_level = "WARNING"
 # The Host allowlist is for local use; here the secret path is the access control.
 mcp.settings.transport_security.enable_dns_rebinding_protection = False
+
+
+# JSON endpoints for scripts, under the same secret path as the MCP endpoint.
+data_api.register(mcp, gsc_server, SECRET)
 
 
 @mcp.custom_route("/health", methods=["GET"])

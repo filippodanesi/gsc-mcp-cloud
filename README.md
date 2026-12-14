@@ -62,7 +62,23 @@ The technical checks and the sitemap reader connect only to public addresses on 
 ## Endpoints
 
 - `GET /health` returns `ok`. It needs no secret; use it as the deploy health check.
-- `https://<host>/<MCP_SECRET>/mcp` is the MCP endpoint. Every other path returns 404.
+- `https://<host>/<MCP_SECRET>/mcp` is the MCP endpoint. Apart from the JSON endpoints below, every other path returns 404.
+
+## JSON endpoints for scripts
+
+A scheduled script cannot use an MCP connector, but it can call these two
+endpoints, which sit under the same secret path and return Google's own
+response objects. The script then needs no Google credential of its own.
+
+| Method and path | Body | Returns |
+|---|---|---|
+| `POST /<MCP_SECRET>/data/search-analytics` | `{"site_url": "...", "request": {...}}`, where `request` is a `searchanalytics.query` body (`rowLimit` up to 25,000) | Google's response, `{"rows": [...]}` |
+| `POST /<MCP_SECRET>/data/inspect` | `{"site_url": "...", "urls": [...]}`, at most 50 URLs per call | `{"results": [{"url", "ok", "inspectionResult"}]}` |
+
+Both are read-only. Errors come back as `{"error": "..."}` with a 4xx or 5xx
+status, so a script can stop instead of saving empty data. `client/gsc_remote.py`
+is a small Python client for them: it reads the address from the `GSC_DATA_URL`
+environment variable, batches inspections and stops when too many fail.
 
 ## Configuration
 
