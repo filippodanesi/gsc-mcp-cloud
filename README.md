@@ -38,6 +38,8 @@ From mcp-gsc (read-only):
 
 - Properties: `list_properties`, `get_site_details`
 - Performance: `get_search_analytics`, `get_performance_overview`, `get_advanced_search_analytics`, `compare_search_periods`, `get_search_by_page_query`
+- AI features (AI Overviews, AI Mode, Discover): `get_ai_performance`, or `scope="generative_ai"` in `get_advanced_search_analytics` and `compare_search_periods`. Google provides clicks, impressions and CTR by page, country, device and date, from 2026-05-18, without queries or average position.
+- Diagnosis: `diagnose_traffic_drop`
 - Indexing: `inspect_url_enhanced`, `batch_url_inspection`, `check_indexing_issues`
 - Sitemaps: `get_sitemaps`, `list_sitemaps_enhanced`, `get_sitemap_details`
 - `get_creator_info`
@@ -72,7 +74,7 @@ response objects. The script then needs no Google credential of its own.
 
 | Method and path | Body | Returns |
 |---|---|---|
-| `POST /<MCP_SECRET>/data/search-analytics` | `{"site_url": "...", "request": {...}}`, where `request` is a `searchanalytics.query` body (`rowLimit` up to 25,000) | Google's response, `{"rows": [...]}` |
+| `POST /<MCP_SECRET>/data/search-analytics` | `{"site_url": "...", "request": {...}}`, where `request` is a `searchanalytics.query` body (`rowLimit` up to 25,000) | Google's response, `{"rows": [...]}`. Add `"scope": "generativeAi"` to `request` for AI features only |
 | `POST /<MCP_SECRET>/data/inspect` | `{"site_url": "...", "urls": [...]}`, at most 50 URLs per call | `{"results": [{"url", "ok", "inspectionResult"}]}` |
 
 Both are read-only. Errors come back as `{"error": "..."}` with a 4xx or 5xx
@@ -133,7 +135,7 @@ In Claude, open **Customize > Connectors**, add a custom connector with the URL 
 
 ## Tested with
 
-Python 3.12, mcp-search-console 0.4.2, mcp 1.30.0, dnspython 2.8.0.
+Python 3.12, mcp-search-console 0.6.0, mcp 1.30.0, dnspython 2.8.0.
 
 `mcp` must stay below 2.0, because mcp-gsc uses the 1.x `FastMCP` API.
 

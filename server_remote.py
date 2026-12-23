@@ -66,6 +66,7 @@ with os.fdopen(_fd, "w") as _token_file:
 
 os.environ["GSC_CONFIG_DIR"] = CONFIG_DIR
 os.environ["GSC_ALLOW_DESTRUCTIVE"] = "false"
+os.environ["GSC_ALLOW_WRITE"] = "false"
 os.environ.pop("GSC_SKIP_OAUTH", None)
 
 import gsc_server  # noqa: E402  (mcp-gsc; must come after the token file exists)
